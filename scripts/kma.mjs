@@ -35,20 +35,26 @@ function ultraBase(now) {
   return { date: ymd(k), time: pad(k.getUTCHours()) + "30" };
 }
 
-async function call(op, base, grid, key) {
-  const url = BASE + op + "?serviceKey=" + encodeURIComponent(key) + "&pageNo=1&numOfRows=1000&dataType=JSON&base_date=" + base.date + "&base_time=" + base.time + "&nx=" + grid.nx + "&ny=" + grid.ny;
+async function page(op, base, grid, key, no) {
+  const url = BASE + op + "?serviceKey=" + encodeURIComponent(key) + "&pageNo=" + no + "&numOfRows=1000&dataType=JSON&base_date=" + base.date + "&base_time=" + base.time + "&nx=" + grid.nx + "&ny=" + grid.ny;
   let last;
-  for (let i = 0; i < 3; i++) {   // 기상청 API는 가끔 타임아웃: 3번까지
+  for (let i = 0; i < 4; i++) {   // 기상청 API는 해외(GitHub 서버)에서 가끔 타임아웃: 4번까지
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      const r = await fetch(url, { signal: AbortSignal.timeout(25000) });
       const text = await r.text();
       let j; try { j = JSON.parse(text); } catch { throw new Error(op + " HTTP " + r.status + " (JSON 아님: " + text.slice(0, 120).replace(/\s+/g, " ") + ")"); }
       const code = j?.response?.header?.resultCode;
       if (code !== "00") throw new Error(op + " " + (code ?? "bad") + " " + (j?.response?.header?.resultMsg ?? "") + " | " + text.slice(0, 200).split(key).join("***").split(encodeURIComponent(key)).join("***").replace(/\s+/g, " "));
-      return j.response.body.items.item ?? [];
+      return { items: j.response.body.items.item ?? [], total: +j.response.body.totalCount || 0 };
     } catch (e) { last = e; await new Promise(r => setTimeout(r, 3000)); }
   }
   throw last;
+}
+// 단기예보는 +4~5일까지라 1000줄을 넘으므로 쪽을 나눠 받는다
+async function call(op, base, grid, key) {
+  const first = await page(op, base, grid, key, 1), items = [...first.items];
+  for (let no = 2; items.length < first.total && no <= 4; no++) items.push(...(await page(op, base, grid, key, no)).items);
+  return items;
 }
 
 // "강수없음" "1mm 미만" "1.0mm" "30.0~50.0mm" "50.0mm 이상" / "적설없음" "1cm 미만" "5.0cm"
@@ -80,4 +86,15 @@ const hours = [...byAt.values()].filter(h => h.at >= now - HOUR && h.temp != nul
   return { at: h.at, temp: h.temp, feels: Math.round(chill(h.temp, h.wsd ?? 0) * 10) / 10, prob: h.prob ?? (kind ? 60 : 0), mm: h.mm ?? 0, snow: h.snow ?? (kind === "눈" || kind === "눈날림" ? 0.5 : 0), kind, wsd: h.wsd ?? null, sky: h.sky ?? null };
 });
 if (hours.length < 6) { console.error("시간별 예보가 너무 적습니다: " + hours.length); process.exit(1); }
-process.stdout.write(JSON.stringify({ source: "기상청", grid, vilage: vb, ultra: ub, at: now, hours }) + "\n");
+
+// 날짜별 06~22시 (17칸): 2 = 비·눈 (강수형태 있음), 1 = 가능 (강수확률 30% 이상), 0 = 없음, - = 예보 없음
+// 3시간 간격으로만 나오는 먼 날은 가장 가까운 앞 예보로 채운다
+const slots = [...byAt.values()].filter(h => h.prob != null || h.pty != null).sort((a, b) => a.at - b.at);
+const codeAt = at => { let s = null; for (const h of slots) { if (h.at <= at && at - h.at < 3 * HOUR) s = h; if (h.at > at) break; } if (!s) return "-"; return (s.pty ?? 0) > 0 ? "2" : (s.prob ?? 0) >= 30 ? "1" : "0"; };
+const today = new Date(now + KST), days = [];
+for (let d = 0; d < 6; d++) {
+  const base = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + d) - KST;
+  const h = Array.from({ length: 17 }, (_, i) => codeAt(base + (6 + i) * HOUR)).join("");
+  if (/[012]/.test(h)) days.push({ at: base, h });
+}
+process.stdout.write(JSON.stringify({ source: "기상청", grid, vilage: vb, ultra: ub, at: now, hours, days }) + "\n");
