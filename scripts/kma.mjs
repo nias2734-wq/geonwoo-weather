@@ -1,6 +1,6 @@
 // 건우 산책 위젯용 기상청 단기예보 → forecast.json (GitHub Actions에서 실행)
 // 인증키는 저장소 Secret KMA_KEY에만 둡니다. 이 파일과 forecast.json에는 키가 없습니다.
-// 출력: 석계역 격자의 앞으로 약 15시간 시간별 예보 JSON (표준출력)
+// 출력 (표준출력, JSON): hours = 앞으로 약 15시간 시간별 예보, days = 날짜별 06~22시 비·눈 칸과 그날 날씨
 
 const LAT = 37.6150, LON = 127.0656;           // 석계역
 const BASE = (process.env.KMA_BASE || "http://apis.data.go.kr") + "/1360000/VilageFcstInfoService_2.0/";   // https는 해외(GitHub 서버)에서 연결이 막혀 http 시도
@@ -91,10 +91,22 @@ if (hours.length < 6) { console.error("시간별 예보가 너무 적습니다: 
 // 3시간 간격으로만 나오는 먼 날은 가장 가까운 앞 예보로 채운다
 const slots = [...byAt.values()].filter(h => h.prob != null || h.pty != null).sort((a, b) => a.at - b.at);
 const codeAt = at => { let s = null; for (const h of slots) { if (h.at <= at && at - h.at < 3 * HOUR) s = h; if (h.at > at) break; } if (!s) return "-"; return (s.pty ?? 0) > 0 ? "2" : (s.prob ?? 0) >= 30 ? "1" : "0"; };
+// 그날 06~22시의 날씨: 최저·최고 기온(lo, hi), 하늘(sky: 0 맑음, 1 구름많음, 2 흐림), 강수 종류(kind: 비, 눈, 비·눈)
+const dayKind = list => {
+  const p = list.map(h => h.pty ?? 0).filter(x => x > 0);
+  if (!p.length) return null;
+  const snow = p.some(x => x === 3 || x === 7), rain = p.some(x => x === 1 || x === 4 || x === 5), mix = p.some(x => x === 2 || x === 6);
+  return mix || (snow && rain) ? "비·눈" : snow ? "눈" : "비";
+};
 const today = new Date(now + KST), days = [];
 for (let d = 0; d < 6; d++) {
   const base = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + d) - KST;
   const h = Array.from({ length: 17 }, (_, i) => codeAt(base + (6 + i) * HOUR)).join("");
-  if (/[012]/.test(h)) days.push({ at: base, h });
+  if (!/[012]/.test(h)) continue;
+  const inDay = [...byAt.values()].filter(x => x.at >= base + 6 * HOUR && x.at <= base + 22 * HOUR);
+  const temps = inDay.map(x => x.temp).filter(t => t != null), skies = inDay.map(x => x.sky).filter(s => s != null);
+  const avg = skies.length ? skies.reduce((a, b) => a + b, 0) / skies.length : null;
+  days.push({ at: base, h, lo: temps.length >= 5 ? Math.min(...temps) : null, hi: temps.length >= 5 ? Math.max(...temps) : null,
+    sky: avg == null ? null : avg < 2 ? 0 : avg < 3.5 ? 1 : 2, kind: dayKind(inDay) });
 }
-process.stdout.write(JSON.stringify({ source: "기상청", grid, vilage: vb, ultra: ub, at: now, hours, days }) + "\n");
+process.stdout.write(JSON.stringify({ source: "기상청", v: 2, grid, vilage: vb, ultra: ub, at: now, hours, days }) + "\n");
