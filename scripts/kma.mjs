@@ -58,7 +58,8 @@ const kindOf = pty => ({ 1: "비", 2: "진눈깨비", 3: "눈", 4: "소나기", 
 const chill = (t, v) => (t <= 10 && v > 1.3 ? 13.12 + 0.6215 * t - 11.37 * Math.pow(v * 3.6, 0.16) + 0.3965 * t * Math.pow(v * 3.6, 0.16) : t);
 const atOf = (date, time) => Date.UTC(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8), +time.slice(0, 2)) - KST;
 
-const key = process.env.KMA_KEY;
+let key = (process.env.KMA_KEY || "").trim();
+if (/%[0-9A-Fa-f]{2}/.test(key)) { try { key = decodeURIComponent(key); } catch {} }   // Encoding 키를 넣어도 동작하도록
 if (!key) { console.error("KMA_KEY secret이 없습니다"); process.exit(1); }
 const now = Date.now(), grid = toGrid(LAT, LON), vb = vilageBase(now), ub = ultraBase(now);
 const [vil, ult] = await Promise.all([call("getVilageFcst", vb, grid, key), call("getUltraSrtFcst", ub, grid, key).catch(e => { console.error("초단기 실패:", e.message); return []; })]);
