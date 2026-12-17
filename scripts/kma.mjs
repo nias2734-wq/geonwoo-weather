@@ -1,0 +1,82 @@
+// 건우 산책 위젯용 기상청 단기예보 → forecast.json (GitHub Actions에서 실행)
+// 인증키는 저장소 Secret KMA_KEY에만 둡니다. 이 파일과 forecast.json에는 키가 없습니다.
+// 출력: 석계역 격자의 앞으로 약 15시간 시간별 예보 JSON (표준출력)
+
+const LAT = 37.6150, LON = 127.0656;           // 석계역
+const BASE = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/";
+const HOUR = 3600000, KST = 9 * HOUR;
+
+// 위경도 -> 기상청 격자 (기상청 공개 LCC 변환식). 석계역 = (61, 128)
+function toGrid(lat, lon) {
+  const RE = 6371.00877, GRID = 5.0, SLAT1 = 30.0, SLAT2 = 60.0, OLON = 126.0, OLAT = 38.0, XO = 43, YO = 136, D = Math.PI / 180;
+  const re = RE / GRID, s1 = SLAT1 * D, s2 = SLAT2 * D, olon = OLON * D, olat = OLAT * D;
+  let sn = Math.tan(Math.PI * 0.25 + s2 * 0.5) / Math.tan(Math.PI * 0.25 + s1 * 0.5);
+  sn = Math.log(Math.cos(s1) / Math.cos(s2)) / Math.log(sn);
+  let sf = Math.tan(Math.PI * 0.25 + s1 * 0.5); sf = Math.pow(sf, sn) * Math.cos(s1) / sn;
+  let ro = Math.tan(Math.PI * 0.25 + olat * 0.5); ro = re * sf / Math.pow(ro, sn);
+  let ra = Math.tan(Math.PI * 0.25 + lat * D * 0.5); ra = re * sf / Math.pow(ra, sn);
+  let theta = lon * D - olon; if (theta > Math.PI) theta -= 2 * Math.PI; if (theta < -Math.PI) theta += 2 * Math.PI; theta *= sn;
+  return { nx: Math.floor(ra * Math.sin(theta) + XO + 0.5), ny: Math.floor(ro - ra * Math.cos(theta) + YO + 0.5) };
+}
+
+const pad = n => String(n).padStart(2, "0");
+const ymd = d => d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate());   // d는 KST로 옮긴 Date
+
+// 단기예보: 02,05,08,11,14,17,20,23시 발표, 약 10분 뒤 제공
+function vilageBase(now) {
+  const k = new Date(now + KST - 15 * 60000);
+  const h = [23, 20, 17, 14, 11, 8, 5, 2].find(x => x <= k.getUTCHours());
+  if (h === undefined) { const y = new Date(k.getTime() - 24 * HOUR); return { date: ymd(y), time: "2300" }; }
+  return { date: ymd(k), time: pad(h) + "00" };
+}
+// 초단기예보: 매시 30분 발표, 45분 이후 제공
+function ultraBase(now) {
+  const k = new Date(now + KST - 45 * 60000);
+  return { date: ymd(k), time: pad(k.getUTCHours()) + "30" };
+}
+
+async function call(op, base, grid, key) {
+  const url = BASE + op + "?serviceKey=" + encodeURIComponent(key) + "&pageNo=1&numOfRows=1000&dataType=JSON&base_date=" + base.date + "&base_time=" + base.time + "&nx=" + grid.nx + "&ny=" + grid.ny;
+  let last;
+  for (let i = 0; i < 3; i++) {   // 기상청 API는 가끔 타임아웃: 3번까지
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      const text = await r.text();
+      let j; try { j = JSON.parse(text); } catch { throw new Error(op + " HTTP " + r.status + " (JSON 아님: " + text.slice(0, 120).replace(/\s+/g, " ") + ")"); }
+      const code = j?.response?.header?.resultCode;
+      if (code !== "00") throw new Error(op + " " + (code ?? "bad") + " " + (j?.response?.header?.resultMsg ?? ""));
+      return j.response.body.items.item ?? [];
+    } catch (e) { last = e; await new Promise(r => setTimeout(r, 3000)); }
+  }
+  throw last;
+}
+
+// "강수없음" "1mm 미만" "1.0mm" "30.0~50.0mm" "50.0mm 이상" / "적설없음" "1cm 미만" "5.0cm"
+const amount = v => { const s = String(v ?? ""); if (!s || /없음/.test(s)) return 0; if (/미만/.test(s)) return 0.5; const n = parseFloat(s); return isNaN(n) ? 0 : n; };
+// 강수형태: 0 없음 1 비 2 비/눈 3 눈 4 소나기 5 빗방울 6 빗방울눈날림 7 눈날림
+const kindOf = pty => ({ 1: "비", 2: "진눈깨비", 3: "눈", 4: "소나기", 5: "빗방울", 6: "진눈깨비", 7: "눈날림" })[+pty] ?? null;
+const chill = (t, v) => (t <= 10 && v > 1.3 ? 13.12 + 0.6215 * t - 11.37 * Math.pow(v * 3.6, 0.16) + 0.3965 * t * Math.pow(v * 3.6, 0.16) : t);
+const atOf = (date, time) => Date.UTC(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8), +time.slice(0, 2)) - KST;
+
+const key = process.env.KMA_KEY;
+if (!key) { console.error("KMA_KEY secret이 없습니다"); process.exit(1); }
+const now = Date.now(), grid = toGrid(LAT, LON), vb = vilageBase(now), ub = ultraBase(now);
+const [vil, ult] = await Promise.all([call("getVilageFcst", vb, grid, key), call("getUltraSrtFcst", ub, grid, key).catch(e => { console.error("초단기 실패:", e.message); return []; })]);
+
+const byAt = new Map(), slot = at => { if (!byAt.has(at)) byAt.set(at, { at }); return byAt.get(at); };
+for (const it of vil) {
+  const h = slot(atOf(it.fcstDate, it.fcstTime)), v = it.fcstValue;
+  if (it.category === "TMP") h.temp = +v; else if (it.category === "POP") h.prob = +v; else if (it.category === "PTY") h.pty = +v;
+  else if (it.category === "PCP") h.mm = amount(v); else if (it.category === "SNO") h.snow = amount(v); else if (it.category === "WSD") h.wsd = +v; else if (it.category === "SKY") h.sky = +v;
+}
+// 앞쪽 6시간은 더 정밀한 초단기예보로 덮어쓰기 (강수확률 POP은 단기예보 값 유지)
+for (const it of ult) {
+  const h = slot(atOf(it.fcstDate, it.fcstTime)), v = it.fcstValue;
+  if (it.category === "T1H") h.temp = +v; else if (it.category === "PTY") h.pty = +v; else if (it.category === "RN1") h.mm = amount(v); else if (it.category === "WSD") h.wsd = +v; else if (it.category === "SKY") h.sky = +v;
+}
+const hours = [...byAt.values()].filter(h => h.at >= now - HOUR && h.temp != null).sort((a, b) => a.at - b.at).slice(0, 16).map(h => {
+  const kind = kindOf(h.pty);
+  return { at: h.at, temp: h.temp, feels: Math.round(chill(h.temp, h.wsd ?? 0) * 10) / 10, prob: h.prob ?? (kind ? 60 : 0), mm: h.mm ?? 0, snow: h.snow ?? (kind === "눈" || kind === "눈날림" ? 0.5 : 0), kind, wsd: h.wsd ?? null, sky: h.sky ?? null };
+});
+if (hours.length < 6) { console.error("시간별 예보가 너무 적습니다: " + hours.length); process.exit(1); }
+process.stdout.write(JSON.stringify({ source: "기상청", grid, vilage: vb, ultra: ub, at: now, hours }) + "\n");
