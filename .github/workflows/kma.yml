@@ -2,15 +2,24 @@ name: 기상청 예보 갱신
 
 on:
   schedule:
-    - cron: "10,40 * * * *"   # 매시 10분·40분(UTC 기준이지만 분 단위라 상관없음). GitHub 사정으로 몇 분~수십 분 늦을 수 있음
-  workflow_dispatch: {}        # Actions 탭에서 수동 실행
+    - cron: "10,40 * * * *"   # 매시 10분·40분. GitHub 사정으로 몇 분~수십 분 늦을 수 있음
+  workflow_dispatch:           # Actions 탭에서 수동 실행. attempt는 자동 재시도가 쓰는 값
+    inputs:
+      attempt:
+        description: 시도 횟수 (자동 재시도용, 비워 두면 1)
+        required: false
+        default: "1"
 
 permissions:
   contents: write
+  actions: write               # 연결 실패 때 스스로 다시 실행하려고
 
 concurrency:
   group: kma
   cancel-in-progress: false
+
+env:
+  ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
 
 jobs:
   update:
@@ -22,12 +31,27 @@ jobs:
         with:
           node-version: 20
       - name: 기상청 예보 받기
+        id: get
         env:
           KMA_KEY: ${{ secrets.KMA_KEY }}
-        run: node scripts/kma.mjs > forecast.tmp && mv forecast.tmp forecast.json
+        run: |
+          if node scripts/kma.mjs > forecast.tmp; then
+            mv forecast.tmp forecast.json
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::기상청 예보를 못 받았습니다 (시도 $ATTEMPT). 위 로그의 오류를 보세요."
+          fi
       - name: 바뀌었으면 커밋
+        if: steps.get.outputs.ok == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
           git add forecast.json
           git diff --cached --quiet || (git commit -m "forecast $(date -u +%FT%TZ)" && git push)
+      # 기상청 서버는 해외 일부 서버의 접속을 받지 않는다. 실행마다 서버가 바뀌므로, 실패하면 새 실행으로 최대 4번까지 다시 시도
+      - name: 못 받았으면 다른 서버에서 다시 시도
+        if: steps.get.outputs.ok != 'true' && fromJSON(github.event.inputs.attempt || '1') < 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run kma.yml -R "$GITHUB_REPOSITORY" --ref main -f attempt=$(( ATTEMPT + 1 ))
