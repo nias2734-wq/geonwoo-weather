@@ -44,7 +44,7 @@ async function call(op, base, grid, key) {
       const text = await r.text();
       let j; try { j = JSON.parse(text); } catch { throw new Error(op + " HTTP " + r.status + " (JSON 아님: " + text.slice(0, 120).replace(/\s+/g, " ") + ")"); }
       const code = j?.response?.header?.resultCode;
-      if (code !== "00") throw new Error(op + " " + (code ?? "bad") + " " + (j?.response?.header?.resultMsg ?? ""));
+      if (code !== "00") throw new Error(op + " " + (code ?? "bad") + " " + (j?.response?.header?.resultMsg ?? "") + " | " + text.slice(0, 200).split(key).join("***").split(encodeURIComponent(key)).join("***").replace(/\s+/g, " "));
       return j.response.body.items.item ?? [];
     } catch (e) { last = e; await new Promise(r => setTimeout(r, 3000)); }
   }
