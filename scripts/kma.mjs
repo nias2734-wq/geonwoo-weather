@@ -38,9 +38,9 @@ function ultraBase(now) {
 async function page(op, base, grid, key, no) {
   const url = BASE + op + "?serviceKey=" + encodeURIComponent(key) + "&pageNo=" + no + "&numOfRows=1000&dataType=JSON&base_date=" + base.date + "&base_time=" + base.time + "&nx=" + grid.nx + "&ny=" + grid.ny;
   let last;
-  for (let i = 0; i < 4; i++) {   // 기상청 API는 해외(GitHub 서버)에서 가끔 타임아웃: 4번까지
+  for (let i = 0; i < 2; i++) {   // 기상청 API는 해외(GitHub 서버)에서 연결이 안 될 때가 있다. 같은 서버에서는 계속 안 되므로 2번만 하고, 워크플로가 다른 서버에서 다시 돌린다
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(25000) });
+      const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
       const text = await r.text();
       let j; try { j = JSON.parse(text); } catch { throw new Error(op + " HTTP " + r.status + " (JSON 아님: " + text.slice(0, 120).replace(/\s+/g, " ") + ")"); }
       const code = j?.response?.header?.resultCode;
