@@ -90,7 +90,8 @@ if (hours.length < 6) { console.error("시간별 예보가 너무 적습니다: 
 // 날짜별 06~22시 (17칸): 2 = 비·눈 (강수형태 있음), 1 = 가능 (강수확률 30% 이상), 0 = 없음, - = 예보 없음
 // 3시간 간격으로만 나오는 먼 날은 가장 가까운 앞 예보로 채운다
 const slots = [...byAt.values()].filter(h => h.prob != null || h.pty != null).sort((a, b) => a.at - b.at);
-const codeAt = at => { let s = null; for (const h of slots) { if (h.at <= at && at - h.at < 3 * HOUR) s = h; if (h.at > at) break; } if (!s) return "-"; return (s.pty ?? 0) > 0 ? "2" : (s.prob ?? 0) >= 30 ? "1" : "0"; };
+const slotAt = at => { let s = null; for (const h of slots) { if (h.at <= at && at - h.at < 3 * HOUR) s = h; if (h.at > at) break; } return s; };
+const codeAt = at => { const s = slotAt(at); if (!s) return "-"; return (s.pty ?? 0) > 0 ? "2" : (s.prob ?? 0) >= 30 ? "1" : "0"; };
 // 그날 06~22시의 날씨: 최저·최고 기온(lo, hi), 하늘(sky: 0 맑음, 1 구름많음, 2 흐림), 강수 종류(kind: 비, 눈, 비·눈)
 const dayKind = list => {
   const p = list.map(h => h.pty ?? 0).filter(x => x > 0);
@@ -106,7 +107,8 @@ for (let d = 0; d < 6; d++) {
   const inDay = [...byAt.values()].filter(x => x.at >= base + 6 * HOUR && x.at <= base + 22 * HOUR);
   const temps = inDay.map(x => x.temp).filter(t => t != null), skies = inDay.map(x => x.sky).filter(s => s != null);
   const avg = skies.length ? skies.reduce((a, b) => a + b, 0) / skies.length : null;
-  days.push({ at: base, h, lo: temps.length >= 5 ? Math.min(...temps) : null, hi: temps.length >= 5 ? Math.max(...temps) : null,
+  days.push({ at: base, h, p: Array.from({ length: 17 }, (_, i) => slotAt(base + (6 + i) * HOUR)?.prob ?? null),   // p: 시간별 강수확률 그대로 (판정 기준은 위젯이 정한다)
+    lo: temps.length >= 5 ? Math.min(...temps) : null, hi: temps.length >= 5 ? Math.max(...temps) : null,
     sky: avg == null ? null : avg < 2 ? 0 : avg < 3.5 ? 1 : 2, kind: dayKind(inDay) });
 }
 process.stdout.write(JSON.stringify({ source: "기상청", v: 2, grid, vilage: vb, ultra: ub, at: now, hours, days }) + "\n");
