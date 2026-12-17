@@ -3,7 +3,7 @@
 // 출력: 석계역 격자의 앞으로 약 15시간 시간별 예보 JSON (표준출력)
 
 const LAT = 37.6150, LON = 127.0656;           // 석계역
-const BASE = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/";
+const BASE = (process.env.KMA_BASE || "http://apis.data.go.kr") + "/1360000/VilageFcstInfoService_2.0/";   // https는 해외(GitHub 서버)에서 연결이 막혀 http 시도
 const HOUR = 3600000, KST = 9 * HOUR;
 
 // 위경도 -> 기상청 격자 (기상청 공개 LCC 변환식). 석계역 = (61, 128)
