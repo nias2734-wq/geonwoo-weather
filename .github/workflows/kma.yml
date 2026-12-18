@@ -2,7 +2,7 @@ name: 기상청 예보 갱신
 
 on:
   schedule:
-    - cron: "10,40 * * * *"   # 매시 10분·40분. GitHub 사정으로 몇 분~수십 분 늦을 수 있음
+    - cron: "10,40 * * * *"   # 매시 10분·40분. GitHub이 자주 건너뛰어서, 한 번 돌면 아래에서 30분마다 8번 되풀이한다
   workflow_dispatch:           # Actions 탭에서 수동 실행. attempt는 자동 재시도가 쓰는 값
     inputs:
       attempt:
@@ -14,44 +14,55 @@ permissions:
   contents: write
   actions: write               # 연결 실패 때 스스로 다시 실행하려고
 
+# 한 번에 하나만 돈다. 도는 중에 온 예약 실행은 하나만 기다렸다가 이어서 돈다
 concurrency:
   group: kma
   cancel-in-progress: false
 
 env:
   ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+  ROUNDS: 8                    # 한 실행에서 되풀이하는 횟수
+  GAP: 1800                    # 되풀이 간격(초)
 
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 230
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: 기상청 예보 받기
-        id: get
+      - name: 기상청 예보를 30분마다 받아 커밋
         env:
           KMA_KEY: ${{ secrets.KMA_KEY }}
-        run: |
-          if node scripts/kma.mjs > forecast.tmp; then
-            mv forecast.tmp forecast.json
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::기상청 예보를 못 받았습니다 (시도 $ATTEMPT). 위 로그의 오류를 보세요."
-          fi
-      - name: 바뀌었으면 커밋
-        if: steps.get.outputs.ok == 'true'
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
-          git add forecast.json
-          git diff --cached --quiet || (git commit -m "forecast $(date -u +%FT%TZ)" && git push)
-      # 기상청 서버는 해외 일부 서버의 접속을 받지 않는다. 실행마다 서버가 바뀌므로, 실패하면 새 실행으로 최대 4번까지 다시 시도
-      - name: 못 받았으면 다른 서버에서 다시 시도
-        if: steps.get.outputs.ok != 'true' && fromJSON(github.event.inputs.attempt || '1') < 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run kma.yml -R "$GITHUB_REPOSITORY" --ref main -f attempt=$(( ATTEMPT + 1 ))
+          round=1
+          while [ "$round" -le "$ROUNDS" ]; do
+            git pull -q --rebase origin main || echo "::warning::저장소 최신 내용을 못 가져왔습니다 ($round회차)."
+            if node scripts/kma.mjs > forecast.tmp; then
+              mv forecast.tmp forecast.json
+              git add forecast.json
+              if ! git diff --cached --quiet; then
+                git commit -q -m "forecast $(date -u +%FT%TZ)"
+                git push -q || echo "::warning::푸시를 못 했습니다 ($round회차). 다음 회차에 다시 올립니다."
+              fi
+              echo "$round회차 완료 $(date -u +%FT%TZ)"
+            else
+              rm -f forecast.tmp
+              echo "::warning::기상청 예보를 못 받았습니다 (시도 $ATTEMPT, $round회차). 위 로그의 오류를 보세요."
+              # 기상청 서버는 해외 일부 서버의 접속을 받지 않는다. 첫 회차부터 안 되면 이 서버로는 안 되는 것이므로,
+              # 새 실행(다른 서버)으로 최대 4번까지 넘기고 끝낸다. 한 번 됐던 서버면 잠깐의 오류로 보고 계속 돈다
+              if [ "$round" -eq 1 ]; then
+                if [ "$ATTEMPT" -lt 4 ]; then
+                  gh workflow run kma.yml -R "$GITHUB_REPOSITORY" --ref main -f attempt=$(( ATTEMPT + 1 ))
+                fi
+                exit 0
+              fi
+            fi
+            [ "$round" -lt "$ROUNDS" ] && sleep "$GAP"
+            round=$(( round + 1 ))
+          done
